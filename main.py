@@ -26,6 +26,7 @@ ACCENT = (91, 180, 255)
 HEADER_TITLE_Y = 17
 HEADER_SEARCH_Y = 74
 HEADER_DIVIDER_Y = 109
+HEADER_MARGIN = 28
 
 # Малки локални помощни структури. Те заменят нуждата от допълнителни
 # библиотеки за кеширане и изчисления.
@@ -1247,6 +1248,8 @@ def draw_text(surface, font, value, color, position, anchor="topleft"):
         rect.midbottom = position
     elif anchor == "midleft":
         rect.midleft = position
+    elif anchor == "midright":
+        rect.midright = position
     elif anchor == "topright":
         rect.topright = position
     elif anchor == "bottomleft":
@@ -1814,7 +1817,7 @@ def draw_stat_card(surface, rect, label, value, detail, fonts, color):
         fonts["stat_label"],
         label,
         MUTED,
-        (rect.left + 12, rect.centery - 1),
+        (rect.left + 12, rect.centery),
         "midleft",
     )
     draw_text(
@@ -1824,7 +1827,7 @@ def draw_stat_card(surface, rect, label, value, detail, fonts, color):
         TEXT,
         (
             rect.left + 12 + fonts["stat_label"].size(label)[0] + 7,
-            rect.centery + 1,
+            rect.centery,
         ),
         "midleft",
     )
@@ -2574,7 +2577,7 @@ def draw_header(surface, width, fonts, state, now_ms):
         fonts["title"],
         "ПЕРИОДИЧНА ТАБЛИЦА",
         TEXT,
-        (28, title_y),
+        (HEADER_MARGIN, title_y),
         "topleft",
     )
     draw_text(
@@ -2582,14 +2585,14 @@ def draw_header(surface, width, fonts, state, now_ms):
         fonts["subtitle"],
         "118 ЕЛЕМЕНТА  •  ХИМИЧНИ СВОЙСТВА  •  ИНТЕРАКТИВНА ТАБЛИЦА",
         MUTED,
-        (30, title_y + 38),
+        (HEADER_MARGIN, title_y + 38),
         "topleft",
     )
     pygame.draw.line(
         surface,
         ACCENT,
-        (24, HEADER_DIVIDER_Y),
-        (width - 24, HEADER_DIVIDER_Y),
+        (HEADER_MARGIN, HEADER_DIVIDER_Y),
+        (width - HEADER_MARGIN, HEADER_DIVIDER_Y),
         1,
     )
     draw_search_bar(surface, width, fonts, state, now_ms)
@@ -2698,7 +2701,12 @@ async def main():
                 cached_layout_key = layout_key
                 cached_rects_key = None
 
-            dropdown_button = pygame.Rect(width - 310, 22, 286, 38)
+            dropdown_button = pygame.Rect(
+                width - HEADER_MARGIN - 286,
+                22,
+                286,
+                38,
+            )
             update_fonts_for_layout(state, layout)
 
             rects_key = (
@@ -2738,7 +2746,12 @@ async def main():
                 )
                 cached_rects_key = rects_key
 
-            dropdown_button = pygame.Rect(width - 310, 22, 286, 38)
+            dropdown_button = pygame.Rect(
+                width - HEADER_MARGIN - 286,
+                22,
+                286,
+                38,
+            )
             hovered_element_number = find_hovered_element(
                 element_rects,
                 state.selected_element_number,
