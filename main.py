@@ -845,6 +845,47 @@ PREFERRED_FORMULA_ORDERS = {
     frozenset(("Fe", "O")): ("Fe", "O"),
 }
 
+# These are the compounds explicitly presented by the application as known
+# examples.  They are kept separate from the generic charge-balancing logic
+# because a set of elements can form more than one valid compound.
+KNOWN_FORMULA_DETAILS = {
+    frozenset(("H", "O")): (("H", "O"), (2, 1), (1, -2)),
+    frozenset(("C", "O")): (("C", "O"), (1, 2), (4, -2)),
+    frozenset(("Na", "Cl")): (("Na", "Cl"), (1, 1), (1, -1)),
+    frozenset(("N", "H")): (("N", "H"), (1, 3), (-3, 1)),
+    frozenset(("C", "H")): (("C", "H"), (1, 4), (4, -1)),
+    frozenset(("Mg", "O")): (("Mg", "O"), (1, 1), (2, -2)),
+    frozenset(("Ca", "C", "O")): (
+        ("Ca", "C", "O"),
+        (1, 1, 3),
+        (2, 4, -2),
+    ),
+    frozenset(("H", "Cl")): (("H", "Cl"), (1, 1), (1, -1)),
+    frozenset(("S", "O")): (("S", "O"), (1, 2), (4, -2)),
+    frozenset(("Fe", "O")): (("Fe", "O"), (2, 3), (3, -2)),
+}
+
+# Common polyatomic anions.  Charge balancing individual atoms alone cannot
+# distinguish, for example, CaO2H2 from Ca(OH)2, so the common group is kept
+# together when all of its atoms are selected.
+COMMON_POLYATOMIC_ANIONS = (
+    (("O", "H"), (1, 1), -1, "hydroxide"),
+    (("N", "O"), (1, 2), -1, "nitrite"),
+    (("C", "O"), (1, 3), -2, "carbonate"),
+    (("S", "O"), (1, 3), -2, "sulfite"),
+    (("P", "O"), (1, 4), -3, "phosphate"),
+    (("Cl", "O"), (1, 1), -1, "hypochlorite"),
+)
+
+POLYATOMIC_ANION_CHARGES = {
+    "hydroxide": {"O": -2, "H": 1},
+    "nitrite": {"N": 3, "O": -2},
+    "carbonate": {"C": 4, "O": -2},
+    "sulfite": {"S": 4, "O": -2},
+    "phosphate": {"P": 5, "O": -2},
+    "hypochlorite": {"Cl": 1, "O": -2},
+}
+
 
 def oxidation_states_for_symbol(symbol):
     """Връща най-често срещаните степени на окисление със знак."""
@@ -874,36 +915,51 @@ def oxidation_states_for_symbol(symbol):
 
 
 def minimum_neutral_coefficients(charges):
-    """Намира най-малките положителни цели коефициенти с общ заряд нула."""
-    if len(charges) == 2:
-        first, second = charges
-        if first == 0 or second == 0 or first * second >= 0:
-            return None
-        divisor = greatest_common_divisor(first, second)
-        return abs(second) // divisor, abs(first) // divisor
+    """Find the smallest positive integer coefficients with zero charge.
 
-    if any(charge == 0 for charge in charges):
+    Starting with one atom of each selected element, a breadth-first search
+    adds one atom at a time.  This finds the minimum total number of atoms and
+    avoids the arbitrary coefficient limit used by the old implementation.
+    """
+    if not charges or any(charge == 0 for charge in charges):
+        return None
+    if not any(charge > 0 for charge in charges):
+        return None
+    if not any(charge < 0 for charge in charges):
         return None
 
-    # Пробва всеки коефициент без последния, след което изчислява последния.
-    # Това е много по-бързо от изпробването на всички комбинации.
-    candidates = []
-    coefficient_options = [range(1, 13)] * (len(charges) - 1)
-    for prefix in cartesian_product(coefficient_options):
-        partial_charge = sum(
-            coefficient * charge
-            for coefficient, charge in zip(prefix, charges[:-1])
-        )
-        last_charge = charges[-1]
-        if (-partial_charge) % last_charge != 0:
-            continue
-        last_coefficient = (-partial_charge) // last_charge
-        if 1 <= last_coefficient <= 12:
-            candidates.append((*prefix, last_coefficient))
+    initial_coefficients = (1,) * len(charges)
+    initial_charge = sum(charges)
+    if initial_charge == 0:
+        return initial_coefficients
 
-    if not candidates:
-        return None
-    return min(candidates, key=lambda coefficients: (sum(coefficients), coefficients))
+    # A charge reached at an earlier depth can always use the same future
+    # steps, so revisiting it cannot produce a smaller solution.
+    frontier = {initial_charge: initial_coefficients}
+    visited = {initial_charge}
+
+    while frontier:
+        next_frontier = {}
+        for current_charge, coefficients in frontier.items():
+            for index, charge in enumerate(charges):
+                new_charge = current_charge + charge
+                if new_charge in visited:
+                    continue
+
+                new_coefficients = list(coefficients)
+                new_coefficients[index] += 1
+                new_coefficients = tuple(new_coefficients)
+                previous = next_frontier.get(new_charge)
+                if previous is None or new_coefficients < previous:
+                    next_frontier[new_charge] = new_coefficients
+
+        if 0 in next_frontier:
+            return next_frontier[0]
+
+        visited.update(next_frontier)
+        frontier = next_frontier
+
+    return None
 
 
 def format_formula(symbols, coefficients):
@@ -923,19 +979,162 @@ def format_charge_balance(coefficients, charges):
     return " + ".join(terms) + " = 0"
 
 
+def is_metal_symbol(symbol):
+    """Return whether a symbol belongs to a metallic element category."""
+    element = BY_SYMBOL.get(symbol)
+    return element is not None and element[3] in {
+        "alkali metal",
+        "alkaline earth metal",
+        "transition metal",
+        "other metal",
+        "lanthanide",
+        "actinide",
+    }
+
+
+def format_polyatomic_formula(
+    cation_symbol,
+    cation_coefficient,
+    group_symbols,
+    group_coefficients,
+    group_coefficient,
+):
+    """Format a formula while keeping a polyatomic ion together."""
+    cation = f"{cation_symbol}{cation_coefficient if cation_coefficient > 1 else ''}"
+    group = format_formula(group_symbols, group_coefficients)
+    if group_coefficient > 1:
+        group = f"({group}){group_coefficient}"
+    return cation + group
+
+
+def find_polyatomic_formula(symbols):
+    """Return a common cation/polyatomic-anion formula when applicable."""
+    selected = frozenset(symbols)
+    for group_symbols, group_atom_coefficients, group_charge, group_name in (
+        COMMON_POLYATOMIC_ANIONS
+    ):
+        group_set = frozenset(group_symbols)
+        if not group_set.issubset(selected):
+            continue
+
+        remaining = selected - group_set
+        if len(remaining) != 1:
+            continue
+        cation_symbol = next(iter(remaining))
+        if cation_symbol != "H" and not is_metal_symbol(cation_symbol):
+            continue
+
+        cation_charge = next(
+            (
+                charge
+                for charge in oxidation_states_for_symbol(cation_symbol)
+                if charge > 0
+            ),
+            None,
+        )
+        if cation_charge is None:
+            continue
+
+        divisor = greatest_common_divisor(cation_charge, abs(group_charge))
+        cation_coefficient = abs(group_charge) // divisor
+        group_coefficient = cation_charge // divisor
+        atomic_charges = POLYATOMIC_ANION_CHARGES[group_name]
+        ordered_symbols = (cation_symbol, *group_symbols)
+        coefficients = (
+            cation_coefficient,
+            *(group_coefficient * coefficient for coefficient in group_atom_coefficients),
+        )
+        charges = (
+            cation_charge,
+            *(atomic_charges[symbol] for symbol in group_symbols),
+        )
+        formula = format_polyatomic_formula(
+            cation_symbol,
+            cation_coefficient,
+            group_symbols,
+            group_atom_coefficients,
+            group_coefficient,
+        )
+        return formula, ordered_symbols, coefficients, charges
+
+    return None
+
+
+def reorder_formula_parts(symbols, coefficients, charges):
+    """Use a conventional display order without changing atom counts."""
+    preferred_order = PREFERRED_FORMULA_ORDERS.get(frozenset(symbols))
+    if preferred_order is not None:
+        order = {symbol: index for index, symbol in enumerate(preferred_order)}
+        parts = sorted(
+            zip(symbols, coefficients, charges),
+            key=lambda part: order.get(part[0], len(order)),
+        )
+    elif any(is_metal_symbol(symbol) for symbol in symbols):
+        parts = sorted(
+            zip(symbols, coefficients, charges),
+            key=lambda part: (
+                0 if is_metal_symbol(part[0]) and part[2] > 0 else
+                1 if part[2] > 0 else 2,
+                symbols.index(part[0]),
+            ),
+        )
+    else:
+        # Hill-style ordering is the least surprising fallback for
+        # non-metal compounds: carbon, hydrogen, then the remaining atoms.
+        parts = sorted(
+            zip(symbols, coefficients, charges),
+            key=lambda part: (
+                0 if part[0] == "C" else 1 if part[0] == "H" else 2,
+                symbols.index(part[0]),
+            ),
+        )
+
+    return tuple(part[0] for part in parts), tuple(
+        part[1] for part in parts
+    ), tuple(part[2] for part in parts)
+
+
 def calculate_balanced_formula(symbols):
-    """Уравновесява до четири избрани елемента чрез аритметика на зарядите."""
-    symbols = PREFERRED_FORMULA_ORDERS.get(frozenset(symbols), symbols)
-    cache_key = tuple(symbols)
+    """Calculate a neutral formula for two to four distinct elements."""
+    symbols = tuple(symbols)
+    symbol_set = frozenset(symbols)
+    cache_key = (symbol_set, len(symbols))
     if cache_key in FORMULA_CACHE:
         return FORMULA_CACHE[cache_key]
 
-    if not 2 <= len(symbols) <= 4:
+    if not 2 <= len(symbols) <= 4 or len(set(symbols)) != len(symbols):
+        FORMULA_CACHE[cache_key] = None
+        return None
+    if any(symbol not in BY_SYMBOL for symbol in symbols):
         FORMULA_CACHE[cache_key] = None
         return None
 
+    known_formula = KNOWN_FORMULA_DETAILS.get(symbol_set)
+    if known_formula is not None:
+        ordered_symbols, coefficients, charges = known_formula
+        formula = format_formula(ordered_symbols, coefficients)
+        total_mass = sum(
+            BY_SYMBOL[symbol][4] * coefficient
+            for symbol, coefficient in zip(ordered_symbols, coefficients)
+        )
+        result = formula, coefficients, charges, total_mass
+        FORMULA_CACHE[cache_key] = result
+        return result
+
+    polyatomic_formula = find_polyatomic_formula(symbols)
+    if polyatomic_formula is not None:
+        formula, ordered_symbols, coefficients, charges = polyatomic_formula
+        total_mass = sum(
+            BY_SYMBOL[symbol][4] * coefficient
+            for symbol, coefficient in zip(ordered_symbols, coefficients)
+        )
+        result = formula, coefficients, charges, total_mass
+        FORMULA_CACHE[cache_key] = result
+        return result
+
+    calculation_symbols = PREFERRED_FORMULA_ORDERS.get(symbol_set, symbols)
     oxidation_states = tuple(
-        oxidation_states_for_symbol(symbol) for symbol in symbols
+        oxidation_states_for_symbol(symbol) for symbol in calculation_symbols
     )
     if any(not states for states in oxidation_states):
         FORMULA_CACHE[cache_key] = None
@@ -948,18 +1147,17 @@ def calculate_balanced_formula(symbols):
             states[index]
             for states, index in zip(oxidation_states, state_indexes)
         )
-        if not any(charge > 0 for charge in charges):
-            continue
-        if not any(charge < 0 for charge in charges):
-            continue
-
         coefficients = minimum_neutral_coefficients(charges)
         if coefficients is None:
             continue
 
-        # Предпочита първо най-често срещаните степени на окисление,
-        # а след това формулата с най-малко атоми.
-        score = (sum(state_indexes), sum(coefficients), coefficients)
+        # For three- and four-element selections, the smallest valid formula
+        # should win.  Binary compounds retain the oxidation-state preference
+        # used by the known examples (for example Fe(III) over Fe(II)).
+        if len(symbols) == 2:
+            score = (sum(state_indexes), sum(coefficients), coefficients)
+        else:
+            score = (sum(coefficients), sum(state_indexes), coefficients)
         candidates.append((score, charges, coefficients))
 
     if not candidates:
@@ -967,10 +1165,13 @@ def calculate_balanced_formula(symbols):
         return None
 
     _, charges, coefficients = min(candidates, key=lambda candidate: candidate[0])
-    formula = format_formula(symbols, coefficients)
+    ordered_symbols, coefficients, charges = reorder_formula_parts(
+        calculation_symbols, coefficients, charges
+    )
+    formula = format_formula(ordered_symbols, coefficients)
     total_mass = sum(
         BY_SYMBOL[symbol][4] * coefficient
-        for symbol, coefficient in zip(symbols, coefficients)
+        for symbol, coefficient in zip(ordered_symbols, coefficients)
     )
     result = formula, coefficients, charges, total_mass
     FORMULA_CACHE[cache_key] = result
