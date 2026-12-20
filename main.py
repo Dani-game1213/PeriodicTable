@@ -2,10 +2,19 @@
 # Библиотеки и настройки на прозореца
 # ============================================================================
 import asyncio
+import math
+import sys
+from pathlib import Path
+
 import pygame
 from functools import lru_cache
 
 WIDTH, HEIGHT = 1600, 900
+WEB_WIDTH, WEB_HEIGHT = 1280, 720
+# Pygbag can expose either Emscripten or WASI depending on the browser build.
+# Both runtimes need the fixed logical framebuffer so the browser scales the
+# complete table instead of opening the desktop-sized layout and cropping it.
+IS_WEB = sys.platform in ("emscripten", "wasi")
 FPS = 60
 BACKGROUND = (9, 14, 26)
 SURFACE = (17, 26, 43)
@@ -14,6 +23,9 @@ BORDER = (43, 59, 83)
 TEXT = (235, 242, 255)
 MUTED = (151, 166, 190)
 ACCENT = (91, 180, 255)
+HEADER_TITLE_Y = 17
+HEADER_SEARCH_Y = 74
+HEADER_DIVIDER_Y = 109
 
 # Малки локални помощни структури. Те заменят нуждата от допълнителни
 # библиотеки за кеширане и изчисления.
@@ -504,9 +516,22 @@ PERIOD_ROWS = [
 ]
 VISIBLE_PERIODS = len(PERIOD_ROWS)
 
+
+FONT_DIRECTORY = Path(__file__).resolve().parent
+
+
 def load_font(size, bold=False):
-    path = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
-    return pygame.font.Font(path, size)
+    filename = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    path = FONT_DIRECTORY / filename
+    return pygame.font.Font(str(path), size)
+
+
+@lru_cache(maxsize=32)
+def get_font_at_size(size, bold=False):
+    """Return a cached native-size font variant for hover states."""
+    return load_font(size, bold)
+
+
 # ============================================================================
 # Шрифтове, размери и малки помощни функции 
 # ============================================================================
@@ -991,13 +1016,25 @@ def drop_down_menu(surface, font, button_rect, selected_category, is_open):
 
     if is_open:
         option_rects = dropdown_option_rects(button_rect, font)
+        mouse_position = pygame.mouse.get_pos()
         for (category, label), rect in zip(DROPDOWN_OPTIONS, option_rects):
-            background = SURFACE_ALT if category == selected_category else SURFACE
+            hovered = rect.collidepoint(mouse_position)
+            if hovered:
+                background = mix_color(SURFACE_ALT, ACCENT, 0.22)
+                border_color = mix_color(BORDER, ACCENT, 0.65)
+                label_font = get_font_at_size(
+                    font.get_point_size() + 1,
+                    font.get_bold(),
+                )
+            else:
+                background = SURFACE_ALT if category == selected_category else SURFACE
+                border_color = BORDER
+                label_font = font
             pygame.draw.rect(surface, background, rect)
-            pygame.draw.rect(surface, BORDER, rect, width=1)
+            pygame.draw.rect(surface, border_color, rect, width=1)
             draw_text(
                 surface,
-                font,
+                label_font,
                 label,
                 TEXT,
                 (rect.left + 10, rect.centery),
@@ -1298,6 +1335,52 @@ def draw_glow_rect(surface, rect, color, border_radius=10, strength=1.0):
         surface.blit(glow, (rect.left - spread, rect.top - spread))
 
 
+def get_element_name_layout(name, base_font, max_width):
+    """Find a native-size font and lines that display the complete element name."""
+    name_font = base_font
+    while name_font.size(name)[0] > max_width and name_font.get_point_size() > 6:
+        name_font = get_font_at_size(
+            name_font.get_point_size() - 1,
+            name_font.get_bold(),
+        )
+
+    if name_font.size(name)[0] <= max_width:
+        return name_font, (name,)
+
+    possible_splits = []
+    for split_at in range(1, len(name)):
+        first_line = name[:split_at]
+        second_line = name[split_at:]
+        if (
+            name_font.size(first_line)[0] <= max_width
+            and name_font.size(second_line)[0] <= max_width
+        ):
+            possible_splits.append(
+                (
+                    abs(name_font.size(first_line)[0] - name_font.size(second_line)[0]),
+                    first_line,
+                    second_line,
+                )
+            )
+
+    if possible_splits:
+        _, first_line, second_line = min(possible_splits)
+        return name_font, (first_line, second_line)
+
+    lines = []
+    current_line = ""
+    for character in name:
+        candidate = current_line + character
+        if current_line and name_font.size(candidate)[0] > max_width:
+            lines.append(current_line)
+            current_line = character
+        else:
+            current_line = candidate
+    if current_line:
+        lines.append(current_line)
+    return name_font, tuple(lines)
+
+
 def draw_element(surface, element, rect, fonts, hovered=False):
     """Рисува тъмна карта на елемент с цветен акцент по категория."""
     number, symbol, name, category = element[:4]
@@ -1322,24 +1405,49 @@ def draw_element(surface, element, rect, fonts, hovered=False):
     pygame.draw.rect(surface, accent, accent_bar, border_radius=2)
 
     number_color = MUTED
-    draw_text(surface, fonts["number"], str(number), number_color, (tile.centerx, tile.top + 7), "midtop")
+    number_font = fonts["number"]
+    number_top = tile.top + 7
+    draw_text(surface, number_font, str(number), number_color, (tile.centerx, number_top), "midtop")
     if number in RADIOACTIVE_ELEMENTS:
+        radioactive_font = fonts["radioactive"]
+        radioactive_top = number_top + (
+            number_font.get_height() - radioactive_font.get_height()
+        ) // 2
         draw_text(
             surface,
-            fonts["radioactive"],
+            radioactive_font,
             "☢",
             accent,
-            (tile.right - 3, tile.top + 2),
+            (tile.right - 3, radioactive_top),
             "topright",
         )
     draw_text(surface, fonts["symbol"], symbol, TEXT, (tile.centerx, tile.centery - 1), "center")
-    name_font = fonts["name"]
-    shown_name = name
-    while name_font.size(shown_name)[0] > tile.width - 8 and len(shown_name) > 5:
-        shown_name = shown_name[:-1]
-    if shown_name != name:
-        shown_name = shown_name[:-1] + "…"
-    draw_text(surface, name_font, shown_name, TEXT, (tile.centerx, tile.bottom - 7), "midbottom")
+    name_font, name_lines = get_element_name_layout(
+        name,
+        fonts["name"],
+        tile.width - 6,
+    )
+    if len(name_lines) == 1:
+        draw_text(
+            surface,
+            name_font,
+            name_lines[0],
+            TEXT,
+            (tile.centerx, tile.bottom - 7),
+            "midbottom",
+        )
+    else:
+        line_height = name_font.get_linesize()
+        first_line_y = tile.bottom - 4 - line_height * len(name_lines)
+        for line_index, line in enumerate(name_lines):
+            draw_text(
+                surface,
+                name_font,
+                line,
+                TEXT,
+                (tile.centerx, first_line_y + line_index * line_height),
+                "midtop",
+            )
 
 
 # ============================================================================
@@ -1397,10 +1505,11 @@ def draw_table(
     """Рисува номерата на редовете, колоните и филтрираните елементи."""
     cw, ch, gap = layout["cell_width"], layout["cell_height"], layout["gap"]
     left, top = layout["left"], layout["top"]
+    group_label_y = max(top - 20, HEADER_DIVIDER_Y + 2)
 
     for group in range(1, 19):
         x = left + (group - 1) * (cw + gap) + cw // 2
-        draw_text(surface, fonts["group"], f"{group:02}", MUTED, (x, top - 20), "midtop")
+        draw_text(surface, fonts["group"], f"{group:02}", MUTED, (x, group_label_y), "midtop")
     for period in range(1, VISIBLE_PERIODS + 1):
         y = top + (period - 1) * (ch + gap) + ch // 2
         draw_text(surface, fonts["group"], str(period), MUTED, (left - 17, y), "center")
@@ -1432,9 +1541,68 @@ def draw_table(
         )
 
 
-def draw_category_legend(surface, layout, fonts):
+def get_category_legend_geometry(layout, fonts):
+    """Return the legend panel and clickable rectangles for each category."""
+    cw, ch, gap = (
+        layout["cell_width"],
+        layout["cell_height"],
+        layout["gap"],
+    )
+    left, top = layout["left"], layout["top"]
+    padding = 8
+    columns = 2
+    rows = (len(CATEGORY_COLORS) + columns - 1) // columns
+    swatch_size = max(10, min(14, cw // 5))
+    row_height = max(swatch_size, fonts["small"].get_height()) + 5
+    heading_height = fonts["group"].get_height() + 7
+    panel_width = 10 * cw - 12
+    panel_height = padding * 2 + heading_height + rows * row_height
+
+    empty_space_left = left + 2 * (cw + gap)
+    empty_space_width = 10 * cw + 9 * gap
+    panel_x = empty_space_left + (empty_space_width - panel_width) // 2
+    empty_space_center_y = top + 2 * ch + gap
+    panel_y = empty_space_center_y - panel_height // 2
+    panel = pygame.Rect(panel_x, panel_y, panel_width, panel_height)
+
+    column_width = (panel.width - 2 * padding) // columns
+    entries_top = panel.top + padding + heading_height
+    entries = []
+    for index, (category, color) in enumerate(CATEGORY_COLORS.items()):
+        column, row = divmod(index, rows)
+        entry_x = panel.left + padding + column * column_width
+        row_top = entries_top + row * row_height
+        entry_rect = pygame.Rect(entry_x, row_top, column_width, row_height)
+        swatch = pygame.Rect(
+            entry_x,
+            row_top + (row_height - swatch_size) // 2,
+            swatch_size,
+            swatch_size,
+        )
+        entries.append((category, color, entry_rect, swatch))
+    return panel, entries
+
+
+def get_category_legend_category(layout, fonts, position):
+    """Return the category whose legend entry contains a screen position."""
+    _, entries = get_category_legend_geometry(layout, fonts)
+    return next(
+        (
+            category
+            for category, _, entry_rect, _ in entries
+            if entry_rect.collidepoint(position)
+        ),
+        None,
+    )
+
+
+def draw_category_legend(surface, layout, fonts, selected_category=None):
     """Рисува кутийката, която обяснява кой цвят към коя категория е."""
-    cw, ch = layout["cell_width"], layout["cell_height"]
+    cw, ch, gap = (
+        layout["cell_width"],
+        layout["cell_height"],
+        layout["gap"],
+    )
     left, top = layout["left"], layout["top"]
     padding = 8
     columns = 2
@@ -1446,9 +1614,10 @@ def draw_category_legend(surface, layout, fonts):
     panel_height = padding * 2 + heading_height + rows * row_height
 
     # Поставяй легендата в средата на празната зона между периоди 2 и 3.
-    gap_left = left + 2 * cw
-    panel_x = gap_left + (10 * cw - panel_width) // 2
-    empty_space_center_y = top + 2 * ch
+    empty_space_left = left + 2 * (cw + gap)
+    empty_space_width = 10 * cw + 9 * gap
+    panel_x = empty_space_left + (empty_space_width - panel_width) // 2
+    empty_space_center_y = top + 2 * ch + gap
     panel_y = empty_space_center_y - panel_height // 2
     panel = pygame.Rect(panel_x, panel_y, panel_width, panel_height)
     pygame.draw.rect(surface, SURFACE, panel, border_radius=10)
@@ -1491,6 +1660,52 @@ def draw_category_legend(surface, layout, fonts):
         if row == rows:
             row = 0
             column += 1
+
+
+def draw_interactive_category_legend(
+    surface,
+    layout,
+    fonts,
+    selected_category=None,
+):
+    """Draw category entries with hover and selected states."""
+    panel, entries = get_category_legend_geometry(layout, fonts)
+    padding = 8
+    heading_height = fonts["group"].get_height() + 7
+    mouse_position = pygame.mouse.get_pos()
+
+    pygame.draw.rect(surface, SURFACE, panel, border_radius=10)
+    pygame.draw.rect(surface, BORDER, panel, width=1, border_radius=10)
+    draw_text(
+        surface,
+        fonts["group"],
+        "ЦВЕТОВЕ ПО КАТЕГОРИИ",
+        TEXT,
+        (panel.centerx, panel.top + padding),
+        "midtop",
+    )
+
+    for category, color, entry_rect, swatch in entries:
+        hovered = entry_rect.collidepoint(mouse_position)
+        selected = category == selected_category
+        if hovered or selected:
+            background = mix_color(SURFACE_ALT, color, 0.24 if selected else 0.12)
+            border_color = color if selected else mix_color(BORDER, color, 0.7)
+            highlight_rect = entry_rect.inflate(-2, -2)
+            pygame.draw.rect(surface, background, highlight_rect, border_radius=4)
+            pygame.draw.rect(surface, border_color, highlight_rect, width=1, border_radius=4)
+
+        pygame.draw.rect(surface, color, swatch)
+        border = tuple(max(0, channel - 42) for channel in color)
+        pygame.draw.rect(surface, border, swatch, width=1)
+        draw_text(
+            surface,
+            fonts["small"],
+            CATEGORY_LABELS_BG[category],
+            TEXT,
+            (swatch.right + 6, entry_rect.centery),
+            "midleft",
+        )
 
 
 def wrap_text(font, text, max_width):
@@ -1755,7 +1970,7 @@ def draw_help_panel(surface, layout, fonts):
 def get_search_bar_rect(width):
     """Връща правоъгълника на полето за търсене в заглавната зона."""
     search_width = min(320, max(250, width - 580))
-    return pygame.Rect(28, 68, search_width, 28)
+    return pygame.Rect(28, HEADER_SEARCH_Y, search_width, 28)
 
 
 def draw_search_bar(surface, width, fonts, state, now_ms):
@@ -1777,7 +1992,7 @@ def draw_search_bar(surface, width, fonts, state, now_ms):
         "midleft",
     )
 
-    if state.search_active and state.search_query and (now_ms // 500) % 2 == 0:
+    if state.search_active and (now_ms // 500) % 2 == 0:
         cursor_x = search_rect.left + 10 + fonts["search"].size(state.search_query)[0] + 2
         pygame.draw.line(
             surface,
@@ -1805,7 +2020,7 @@ def draw_search_bar(surface, width, fonts, state, now_ms):
 def make_info_panel_rect(surface):
     """Изчислява правоъгълника на информационния панел в центъра на прозореца."""
     panel_width = min(560, surface.get_width() - 48)
-    panel_height = min(340, surface.get_height() - 48)
+    panel_height = min(390, surface.get_height() - 48)
     return pygame.Rect(
         (surface.get_width() - panel_width) // 2,
         (surface.get_height() - panel_height) // 2,
@@ -1892,7 +2107,86 @@ def draw_element_category(surface, panel, category, fonts):
     )
 
 
-def draw_element_properties(surface, panel, mass, description, fonts):
+ELECTRON_SHELL_FILL_ORDER = (
+    (1, 2),
+    (2, 2), (2, 6),
+    (3, 2), (3, 6),
+    (4, 2), (3, 10), (4, 6),
+    (5, 2), (4, 10), (5, 6),
+    (6, 2), (4, 14), (5, 10), (6, 6),
+    (7, 2), (5, 14), (6, 10), (7, 6),
+)
+
+
+@lru_cache(maxsize=128)
+def get_electron_shells(atomic_number):
+    """Return the number of electrons in each occupied principal shell."""
+    remaining = atomic_number
+    shell_counts = {}
+    for shell_number, subshell_capacity in ELECTRON_SHELL_FILL_ORDER:
+        if remaining <= 0:
+            break
+        electrons = min(remaining, subshell_capacity)
+        shell_counts[shell_number] = shell_counts.get(shell_number, 0) + electrons
+        remaining -= electrons
+    return tuple(shell_counts[shell] for shell in sorted(shell_counts))
+
+
+def draw_electron_diagram(surface, panel, number, symbol, category, fonts):
+    """Draw a compact Bohr-style electron-shell diagram."""
+    shell_counts = get_electron_shells(number)
+    accent = CATEGORY_COLORS[category]
+    center = (panel.right - 145, panel.top + 244)
+    title_y = panel.top + 154
+    max_radius = 70
+    nucleus_radius = 15
+    radius_step = (
+        (max_radius - nucleus_radius) / max(1, len(shell_counts))
+    )
+
+    draw_text(
+        surface,
+        fonts["group"],
+        "ЕЛЕКТРОННИ СЛОЕВЕ",
+        TEXT,
+        (center[0], title_y),
+        "midtop",
+    )
+
+    for shell_index, electron_count in enumerate(shell_counts, start=1):
+        radius = round(nucleus_radius + shell_index * radius_step)
+        ring_color = mix_color(BORDER, accent, 0.45)
+        pygame.draw.circle(surface, ring_color, center, radius, width=1)
+        for electron_index in range(electron_count):
+            angle = (2 * math.pi * electron_index / electron_count) - math.pi / 2
+            electron_position = (
+                round(center[0] + math.cos(angle) * radius),
+                round(center[1] + math.sin(angle) * radius),
+            )
+            pygame.draw.circle(surface, accent, electron_position, 3)
+
+    pygame.draw.circle(surface, SURFACE_ALT, center, nucleus_radius)
+    pygame.draw.circle(surface, accent, center, nucleus_radius, width=2)
+    draw_text(surface, fonts["small"], symbol, TEXT, center, "center")
+    draw_text(
+        surface,
+        fonts["stat_label"],
+        f"{number}",
+        MUTED,
+        (center[0], center[1] + 20),
+        "midtop",
+    )
+    draw_text(
+        surface,
+        fonts["stat_label"],
+        "Слоеве: " + " • ".join(str(count) for count in shell_counts),
+        MUTED,
+        (center[0], panel.bottom - 10),
+        "midbottom",
+    )
+
+
+def draw_element_properties(surface, panel, mass, description, fonts, max_width=None):
     """Показва физичните свойства и атомната маса на елемента."""
     properties_y = panel.top + 188
     draw_text(
@@ -1905,7 +2199,8 @@ def draw_element_properties(surface, panel, mass, description, fonts):
     )
     description_font = fonts["info_body"]
     description_y = properties_y + fonts["info_label"].get_linesize() + 7
-    for line in wrap_text(description_font, description, panel.width - 56):
+    description_width = max_width or panel.width - 56
+    for line in wrap_text(description_font, description, description_width):
         draw_text(
             surface,
             description_font,
@@ -1937,7 +2232,22 @@ def draw_element_info(surface, element, fonts, source_rect, progress):
     draw_info_panel_frame(panel_surface, panel, close_button, fonts)
     draw_element_identity(panel_surface, panel, number, symbol, name, fonts)
     draw_element_category(panel_surface, panel, category, fonts)
-    draw_element_properties(panel_surface, panel, mass, description, fonts)
+    draw_element_properties(
+        panel_surface,
+        panel,
+        mass,
+        description,
+        fonts,
+        max_width=min(300, panel.width - 260),
+    )
+    draw_electron_diagram(
+        panel_surface,
+        panel,
+        number,
+        symbol,
+        category,
+        fonts,
+    )
 
     progress = max(0.0, min(1.0, progress))
     eased = 1 - (1 - progress) ** 3
@@ -2167,7 +2477,7 @@ def handle_global_shortcut(state, event):
     return False
 
 
-def handle_mouse_click(state, screen, dropdown_button, element_rects, event):
+def handle_mouse_click(state, screen, dropdown_button, element_rects, layout, event):
     """Route a left-click to the active part of the interface."""
     if dropdown_button.collidepoint(event.pos):
         state.dropdown_open = not state.dropdown_open
@@ -2181,6 +2491,21 @@ def handle_mouse_click(state, screen, dropdown_button, element_rects, event):
     if state.dropdown_open:
         handle_dropdown_click(state, dropdown_button, event)
         return
+
+    if (
+        state.selected_element_number is None
+        and not state.combine_mode
+        and state.active_option not in ("statistics", "help")
+    ):
+        legend_category = get_category_legend_category(
+            layout,
+            state.fonts,
+            event.pos,
+        )
+        if legend_category is not None:
+            option = None if legend_category == state.selected_category else legend_category
+            apply_dropdown_selection(state, option)
+            return
 
     if state.combine_mode:
         handle_combine_click(state, element_rects, event.pos)
@@ -2197,7 +2522,7 @@ def handle_mouse_click(state, screen, dropdown_button, element_rects, event):
     handle_info_panel_click(state, screen, event.pos)
 
 
-def handle_event(state, screen, dropdown_button, element_rects, event):
+def handle_event(state, screen, dropdown_button, element_rects, layout, event):
     """Handle one pygame event and return the possibly resized screen."""
     if event.type == pygame.QUIT:
         return screen, False
@@ -2225,21 +2550,25 @@ def handle_event(state, screen, dropdown_button, element_rects, event):
         return screen, True
 
     if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-        handle_mouse_click(state, screen, dropdown_button, element_rects, event)
+        handle_mouse_click(state, screen, dropdown_button, element_rects, layout, event)
 
     return screen, True
 
 
-def find_hovered_element(element_rects, selected_element_number):
-    """Find the element under the cursor unless an information panel is open."""
-    if selected_element_number is not None:
+def find_hovered_element(
+    element_rects,
+    selected_element_number,
+    dropdown_open=False,
+):
+    """Find the element under the cursor only when the table is interactive."""
+    if selected_element_number is not None or dropdown_open:
         return None
     return find_element_at_position(element_rects, pygame.mouse.get_pos())
 
 
 def draw_header(surface, width, fonts, state, now_ms):
     """Draw the application title, subtitle, and divider line."""
-    title_y = 17
+    title_y = HEADER_TITLE_Y
     draw_text(
         surface,
         fonts["title"],
@@ -2259,8 +2588,8 @@ def draw_header(surface, width, fonts, state, now_ms):
     pygame.draw.line(
         surface,
         ACCENT,
-        (24, title_y + 85),
-        (width - 24, title_y + 85),
+        (24, HEADER_DIVIDER_Y),
+        (width - 24, HEADER_DIVIDER_Y),
         1,
     )
     draw_search_bar(surface, width, fonts, state, now_ms)
@@ -2315,7 +2644,12 @@ def draw_scene(
             state.selected_elements,
         )
     else:
-        draw_category_legend(screen, layout, state.fonts)
+        draw_interactive_category_legend(
+            screen,
+            layout,
+            state.fonts,
+            state.selected_category,
+        )
 
     drop_down_menu(
         screen,
@@ -2343,7 +2677,9 @@ async def main():
     """Стартира приложението и управлява главния цикъл."""
     pygame.init()
     pygame.display.set_caption("Периодична таблица")
-    screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.RESIZABLE)
+    display_size = (WEB_WIDTH, WEB_HEIGHT) if IS_WEB else (WIDTH, HEIGHT)
+    display_flags = 0 if IS_WEB else pygame.RESIZABLE
+    screen = pygame.display.set_mode(display_size, display_flags)
     clock = pygame.time.Clock()
     state = AppState()
     running = True
@@ -2377,7 +2713,7 @@ async def main():
 
             for event in pygame.event.get():
                 screen, running = handle_event(
-                    state, screen, dropdown_button, element_rects, event
+                    state, screen, dropdown_button, element_rects, layout, event
                 )
                 if not running:
                     break
@@ -2404,7 +2740,9 @@ async def main():
 
             dropdown_button = pygame.Rect(width - 310, 22, 286, 38)
             hovered_element_number = find_hovered_element(
-                element_rects, state.selected_element_number
+                element_rects,
+                state.selected_element_number,
+                state.dropdown_open,
             )
             draw_scene(
                 screen, layout, dropdown_button, element_rects, state,
