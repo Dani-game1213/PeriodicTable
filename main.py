@@ -1411,10 +1411,15 @@ def make_layout(width, height):
     title_space = 120
     bottom_margin = 38
     cell_width = min(78, max(42, (width - 64 - 17 * gap) // 18))
-    usable_height = max((VISIBLE_PERIODS + 2) * 42, height - title_space - bottom_margin)
-    cell_height = min(78, usable_height // (VISIBLE_PERIODS + 2))
+    row_count = VISIBLE_PERIODS + 2
+    gap_count = row_count - 1
+    usable_height = max(
+        row_count * 42 + gap_count * gap,
+        height - title_space - bottom_margin,
+    )
+    cell_height = min(78, (usable_height - gap_count * gap) // row_count)
     grid_width = 18 * cell_width + 17 * gap
-    grid_height = (VISIBLE_PERIODS + 2) * cell_height
+    grid_height = row_count * cell_height + gap_count * gap
     left = (width - grid_width) // 2
     top = title_space + max(0, (height - title_space - bottom_margin - grid_height) // 2)
     lanthanide_y = top + VISIBLE_PERIODS * (cell_height + gap)
