@@ -542,7 +542,7 @@ def make_fonts(cell_width, cell_height):
     return {
         "title": load_font(28, bold=True),
         "subtitle": load_font(13),
-        "symbol": load_font(max(16, round(24 * scale)), bold=True),
+        "symbol": load_font(max(13, round(22 * scale)), bold=True),
         "number": load_font(max(9, round(12 * scale))),
         "name": load_font(max(8, round(11 * scale))),
         "small": load_font(max(9, round(12 * scale))),
@@ -1474,6 +1474,7 @@ def draw_background(surface, tick_ms):
     surface.fill(BACKGROUND)
     overlay = BACKGROUND_OVERLAY_CACHE.get((width, height))
     if overlay is None:
+        BACKGROUND_OVERLAY_CACHE.clear()
         overlay = pygame.Surface((width, height), pygame.SRCALPHA)
         BACKGROUND_OVERLAY_CACHE[(width, height)] = overlay
     else:
@@ -1528,9 +1529,11 @@ def draw_glow_rect(surface, rect, color, border_radius=10, strength=1.0):
     """Draw a soft glow behind a rounded rectangle."""
     for spread, alpha in ((14, 12), (9, 20), (5, 34)):
         cache_key = (rect.width, rect.height, color, spread, alpha,
-                     border_radius, round(strength, 3))
+                     border_radius, round(strength, 1))
         glow = GLOW_SURFACE_CACHE.get(cache_key)
         if glow is None:
+            if len(GLOW_SURFACE_CACHE) >= 512:
+                GLOW_SURFACE_CACHE.clear()
             glow = pygame.Surface(
                 (rect.width + spread * 2, rect.height + spread * 2),
                 pygame.SRCALPHA,
@@ -1590,16 +1593,57 @@ def get_element_name_layout(name, base_font, max_width):
     return name_font, tuple(lines)
 
 
-def draw_element(surface, element, rect, fonts, hovered=False):
+def draw_element(
+    surface,
+    element,
+    rect,
+    fonts,
+    hovered=False,
+    tick_ms=0,
+    animate_orbit=False,
+):
     """Рисува тъмна карта на елемент с цветен акцент по категория."""
     number, symbol, name, category = element[:4]
     accent = CATEGORY_COLORS[category]
     tile = pygame.Rect(rect)
-    tile_color = mix_color(SURFACE_ALT, accent, 0.16 if not hovered else 0.27)
-    border_color = accent if hovered else BORDER
+    pulse = pulse_wave(tick_ms, 900)
+    scan_position = (tick_ms % 12000) / 12000 * len(ELEMENTS)
+    scan_distance = abs(number - 1 - scan_position)
+    scan_distance = min(scan_distance, len(ELEMENTS) - scan_distance)
+    scan_intensity = (
+        0.5 + 0.5 * math.cos(scan_distance * math.pi / 6)
+        if scan_distance < 6
+        else 0.0
+    )
+    tile_color = mix_color(
+        SURFACE_ALT,
+        accent,
+        0.16 + scan_intensity * 0.08
+        if not hovered
+        else 0.24 + pulse * 0.05 + scan_intensity * 0.04,
+    )
+    border_color = (
+        accent
+        if hovered
+        else mix_color(BORDER, accent, scan_intensity * 0.7)
+    )
 
     if hovered:
-        draw_glow_rect(surface, tile, accent, border_radius=7, strength=1.15)
+        draw_glow_rect(
+            surface,
+            tile,
+            accent,
+            border_radius=7,
+            strength=0.95 + pulse * 0.5,
+        )
+    elif scan_intensity > 0.25:
+        draw_glow_rect(
+            surface,
+            tile,
+            accent,
+            border_radius=7,
+            strength=0.3 + scan_intensity * 0.45,
+        )
     pygame.draw.rect(surface, tile_color, tile, border_radius=7)
     # Subtle inner highlight adds a cleaner frosted-glass finish.
     pygame.draw.line(
@@ -1611,7 +1655,41 @@ def draw_element(surface, element, rect, fonts, hovered=False):
     )
     pygame.draw.rect(surface, border_color, tile, width=2 if hovered else 1, border_radius=7)
     accent_bar = pygame.Rect(tile.left + 5, tile.top + 4, max(3, tile.width - 10), 3)
-    pygame.draw.rect(surface, accent, accent_bar, border_radius=2)
+    bar_color = mix_color(accent, TEXT, scan_intensity * 0.72)
+    pygame.draw.rect(surface, bar_color, accent_bar, border_radius=2)
+
+    if animate_orbit and hovered and tile.width >= 36 and tile.height >= 38:
+        orbit_center = (tile.width // 2, tile.height // 2)
+        orbit_width = max(24, tile.width - 16)
+        orbit_height = max(10, round(tile.height * 0.34))
+        orbit_rect = pygame.Rect(0, 0, orbit_width, orbit_height)
+        orbit_rect.center = orbit_center
+        angle = (tick_ms % 2600) * math.tau / 2600
+        for orbit_angle, phase in ((0, 0), (60, 2.1), (-60, 4.2)):
+            orbit_surface = pygame.Surface(tile.size, pygame.SRCALPHA)
+            orbit_color = (*accent, 52 + round(pulse * 28))
+            pygame.draw.ellipse(orbit_surface, orbit_color, orbit_rect, width=1)
+            electron_angle = angle + phase
+            electron_x = round(
+                orbit_center[0] + math.cos(electron_angle) * orbit_width * 0.44
+            )
+            electron_y = round(
+                orbit_center[1] + math.sin(electron_angle) * orbit_height * 0.44
+            )
+            pygame.draw.circle(
+                orbit_surface,
+                (*accent, 36),
+                (electron_x, electron_y),
+                4,
+            )
+            pygame.draw.circle(
+                orbit_surface,
+                (*accent, 220),
+                (electron_x, electron_y),
+                2,
+            )
+            rotated_orbit = pygame.transform.rotate(orbit_surface, orbit_angle)
+            surface.blit(rotated_orbit, rotated_orbit.get_rect(center=tile.center))
 
     number_color = MUTED
     number_font = fonts["number"]
@@ -1647,7 +1725,7 @@ def draw_element(surface, element, rect, fonts, hovered=False):
         )
     else:
         line_height = name_font.get_linesize()
-        first_line_y = tile.bottom - 4 - line_height * len(name_lines)
+        first_line_y = tile.bottom - 2 - line_height * len(name_lines)
         for line_index, line in enumerate(name_lines):
             draw_text(
                 surface,
@@ -1710,6 +1788,7 @@ def draw_table(
     selected_category=None,
     search_query="",
     element_rects=None,
+    tick_ms=0,
 ):
     """Рисува номерата на редовете, колоните и филтрираните елементи."""
     cw, ch, gap = layout["cell_width"], layout["cell_height"], layout["gap"]
@@ -1738,7 +1817,7 @@ def draw_table(
         element_rects = get_element_rects(layout, selected_category, search_query)
     for number, rect in element_rects.items():
         if number != hovered_element_number:
-            draw_element(surface, ELEMENTS[number - 1], rect, fonts)
+            draw_element(surface, ELEMENTS[number - 1], rect, fonts, tick_ms=tick_ms)
 
     if hovered_element_number in element_rects:
         draw_element(
@@ -1747,6 +1826,8 @@ def draw_table(
             element_rects[hovered_element_number],
             fonts,
             hovered=True,
+            tick_ms=tick_ms,
+            animate_orbit=True,
         )
 
 
@@ -1952,10 +2033,15 @@ def make_workspace_panel_rect(surface, layout, height=190, margin=12):
     empty_left = layout["left"] + 2 * (cell_width + gap)
     empty_width = 10 * cell_width + 10 * gap
     panel_width = min(surface.get_width() - 40, empty_width - margin)
-    panel_height = min(height, 3 * row_pitch - margin)
+    panel_height = min(height, surface.get_height() - 2 * margin)
+    preferred_top = layout["top"] + (3 * row_pitch - panel_height) // 2
+    panel_top = max(
+        margin,
+        min(preferred_top, surface.get_height() - panel_height - margin),
+    )
     return pygame.Rect(
         empty_left + (empty_width - panel_width) // 2,
-        layout["top"] + (3 * row_pitch - panel_height) // 2,
+        panel_top,
         panel_width,
         panel_height,
     )
@@ -2087,7 +2173,7 @@ def draw_statistics_footer(surface, panel, statistics, fonts):
     draw_text(
         surface,
         fonts["stat_label"],
-        footer,
+        fit_text_to_width(fonts["stat_label"], footer, panel.width - 32),
         MUTED,
         (panel.left + 16, panel.bottom - 12),
         "bottomleft",
@@ -2190,7 +2276,22 @@ def draw_search_bar(surface, width, fonts, state, now_ms):
     pygame.draw.rect(surface, background, search_rect, border_radius=7)
     pygame.draw.rect(surface, border_color, search_rect, width=1, border_radius=7)
 
+    available_text_width = search_rect.width - 20
     query = state.search_query or "Търсене по име, символ или номер"
+    if state.search_query and state.search_active:
+        visible_query = state.search_query
+        while (
+            visible_query
+            and fonts["search"].size("…" + visible_query)[0] > available_text_width
+        ):
+            visible_query = visible_query[1:]
+        query = ("…" if visible_query != state.search_query else "") + visible_query
+    else:
+        query = fit_text_to_width(
+            fonts["search"],
+            query,
+            available_text_width,
+        )
     text_color = TEXT if state.search_query else MUTED
     draw_text(
         surface,
@@ -2202,7 +2303,10 @@ def draw_search_bar(surface, width, fonts, state, now_ms):
     )
 
     if state.search_active and (now_ms // 500) % 2 == 0:
-        cursor_x = search_rect.left + 10 + fonts["search"].size(state.search_query)[0] + 2
+        cursor_x = min(
+            search_rect.right - 7,
+            search_rect.left + 10 + fonts["search"].size(query)[0] + 2,
+        )
         pygame.draw.line(
             surface,
             ACCENT,
@@ -2341,7 +2445,7 @@ def get_electron_shells(atomic_number):
     return tuple(shell_counts[shell] for shell in sorted(shell_counts))
 
 
-def draw_electron_diagram(surface, panel, number, symbol, category, fonts):
+def draw_electron_diagram(surface, panel, number, symbol, category, fonts, tick_ms=0):
     """Draw a compact Bohr-style electron-shell diagram."""
     shell_counts = get_electron_shells(number)
     accent = CATEGORY_COLORS[category]
@@ -2367,7 +2471,11 @@ def draw_electron_diagram(surface, panel, number, symbol, category, fonts):
         ring_color = mix_color(BORDER, accent, 0.45)
         pygame.draw.circle(surface, ring_color, center, radius, width=1)
         for electron_index in range(electron_count):
-            angle = (2 * math.pi * electron_index / electron_count) - math.pi / 2
+            angle = (
+                (2 * math.pi * electron_index / electron_count)
+                - math.pi / 2
+                + tick_ms * (0.00045 + shell_index * 0.00008)
+            )
             electron_position = (
                 round(center[0] + math.cos(angle) * radius),
                 round(center[1] + math.sin(angle) * radius),
@@ -2430,7 +2538,7 @@ def draw_element_properties(surface, panel, mass, description, fonts, max_width=
     )
 
 
-def draw_element_info(surface, element, fonts, source_rect, progress):
+def draw_element_info(surface, element, fonts, source_rect, progress, tick_ms=0):
     """Анимира картата с информация от клетката на избрания елемент."""
     number, symbol, name, category, mass, description = element
     target_panel = make_info_panel_rect(surface)
@@ -2456,6 +2564,7 @@ def draw_element_info(surface, element, fonts, source_rect, progress):
         symbol,
         category,
         fonts,
+        tick_ms,
     )
 
     progress = max(0.0, min(1.0, progress))
@@ -2804,7 +2913,7 @@ def draw_header(surface, width, fonts, state, now_ms):
     draw_search_bar(surface, width, fonts, state, now_ms)
 
 
-def draw_selected_elements(surface, state, element_rects):
+def draw_selected_elements(surface, state, element_rects, tick_ms=0):
     """Redraw selected combination elements with their active highlight."""
     for number in state.selected_elements:
         if number in element_rects:
@@ -2814,6 +2923,7 @@ def draw_selected_elements(surface, state, element_rects):
                 element_rects[number],
                 state.fonts,
                 hovered=True,
+                tick_ms=tick_ms,
             )
 
 
@@ -2838,6 +2948,7 @@ def draw_scene(
         state.selected_category,
         state.search_query,
         element_rects,
+        now_ms,
     )
 
     if state.active_option == "statistics":
@@ -2845,7 +2956,7 @@ def draw_scene(
     elif state.active_option == "help":
         draw_help_panel(screen, layout, state.fonts)
     elif state.combine_mode:
-        draw_selected_elements(screen, state, element_rects)
+        draw_selected_elements(screen, state, element_rects, now_ms)
         draw_mathematical_combine_panel(
             screen,
             layout,
@@ -2879,6 +2990,7 @@ def draw_scene(
             state.fonts,
             state.selected_element_rect,
             animation_progress,
+            now_ms,
         )
 
 
