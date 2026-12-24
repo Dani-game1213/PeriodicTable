@@ -3,6 +3,7 @@
 # ============================================================================
 import asyncio
 import math
+import platform
 import sys
 from pathlib import Path
 
@@ -11,9 +12,8 @@ from functools import lru_cache
 
 WIDTH, HEIGHT = 1600, 900
 WEB_WIDTH, WEB_HEIGHT = 1280, 720
-# Pygbag can expose either Emscripten or WASI depending on the browser build.
-# Both runtimes need the fixed logical framebuffer so the browser scales the
-# complete table instead of opening the desktop-sized layout and cropping it.
+# Pygbag can expose either Emscripten or WASI in the browser.
+# Keep touch-sized cells on narrow screens and use viewport pixels on wider ones.
 IS_WEB = sys.platform in ("emscripten", "wasi")
 FPS = 60
 INFO_PANEL_ANIMATION_MS = 130
@@ -36,6 +36,17 @@ FORMULA_CACHE = {}
 TABLE_STATISTICS_CACHE = None
 BACKGROUND_OVERLAY_CACHE = {}
 GLOW_SURFACE_CACHE = {}
+
+
+def get_web_display_size():
+    """Use a touch-friendly minimum canvas and expand it to the browser viewport."""
+    browser_window = getattr(platform, "window", None)
+    if browser_window is None:
+        return WEB_WIDTH, WEB_HEIGHT
+
+    width = int(browser_window.innerWidth)
+    height = int(browser_window.innerHeight)
+    return max(900, width), max(700, height)
 
 
 def greatest_common_divisor(first, second):
@@ -536,10 +547,11 @@ def get_font_at_size(size, bold=False):
 # ============================================================================
 def make_fonts(cell_width, cell_height):
     """Прави буквите с подходящ размер за клетките."""
-    scale = max(0.65, min(1.0, cell_width / 78, cell_height / 78))
+    scale = max(0.65, min(1.5, cell_width / 78, cell_height / 78))
+    header_scale = max(0.65, min(1.5, cell_width / 68))
     return {
-        "title": load_font(28, bold=True),
-        "subtitle": load_font(13),
+        "title": load_font(max(18, round(28 * header_scale)), bold=True),
+        "subtitle": load_font(max(9, round(13 * header_scale))),
         "symbol": load_font(max(13, round(22 * scale)), bold=True),
         "number": load_font(max(9, round(12 * scale))),
         "name": load_font(max(8, round(11 * scale))),
@@ -548,8 +560,8 @@ def make_fonts(cell_width, cell_height):
         "info_title": load_font(max(22, round(30 * scale)), bold=True),
         "info_symbol": load_font(max(30, round(44 * scale)), bold=True),
         "info_subscript": load_font(max(18, round(24 * scale)), bold=True),
-        "info_body": load_font(max(16, round(20 * scale))),
-        "info_label": load_font(max(16, round(19 * scale)), bold=True),
+        "info_body": load_font(max(13, round(20 * scale))),
+        "info_label": load_font(max(13, round(19 * scale)), bold=True),
         "info_close": load_font(26, bold=True),
         "search": load_font(max(11, round(14 * scale))),
         "panel_heading": load_font(max(12, round(15 * scale)), bold=True),
@@ -1408,14 +1420,15 @@ def make_layout(width, height):
     gap = 4
     title_space = 120
     bottom_margin = 38
-    cell_width = min(78, max(42, (width - 64 - 17 * gap) // 18))
+    cell_width = max(44, (width - 64 - 17 * gap) // 18)
     row_count = VISIBLE_PERIODS + 2
     gap_count = row_count - 1
     usable_height = max(
         row_count * 42 + gap_count * gap,
         height - title_space - bottom_margin,
     )
-    cell_height = min(78, (usable_height - gap_count * gap) // row_count)
+    available_cell_height = (usable_height - gap_count * gap) // row_count
+    cell_height = min(available_cell_height, max(44, round(cell_width * 1.25)))
     grid_width = 18 * cell_width + 17 * gap
     grid_height = row_count * cell_height + gap_count * gap
     left = (width - grid_width) // 2
@@ -2441,6 +2454,23 @@ def draw_search_bar(surface, width, fonts, state, now_ms):
 # ============================================================================
 def make_info_panel_rect(surface):
     """Изчислява правоъгълника на информационния панел в центъра на прозореца."""
+    browser_window = getattr(platform, "window", None) if IS_WEB else None
+    if browser_window is not None:
+        viewport_width = int(browser_window.innerWidth)
+        viewport_height = int(browser_window.innerHeight)
+        if (
+            viewport_width < surface.get_width()
+            or viewport_height < surface.get_height()
+        ):
+            panel_width = min(560, surface.get_width() - 48, viewport_width - 24)
+            panel_height = min(560, surface.get_height() - 48, viewport_height - 24)
+            return pygame.Rect(
+                int(browser_window.scrollX) + (viewport_width - panel_width) // 2,
+                int(browser_window.scrollY) + (viewport_height - panel_height) // 2,
+                panel_width,
+                panel_height,
+            )
+
     panel_width = min(560, surface.get_width() - 48)
     panel_height = min(390, surface.get_height() - 48)
     return pygame.Rect(
@@ -2554,14 +2584,29 @@ def get_electron_shells(atomic_number):
     return tuple(shell_counts[shell] for shell in sorted(shell_counts))
 
 
-def draw_electron_diagram(surface, panel, number, symbol, category, fonts, tick_ms=0):
+def draw_electron_diagram(
+    surface,
+    panel,
+    number,
+    symbol,
+    category,
+    fonts,
+    tick_ms=0,
+    compact=False,
+):
     """Draw a compact Bohr-style electron-shell diagram."""
     shell_counts = get_electron_shells(number)
     accent = CATEGORY_COLORS[category]
-    center = (panel.right - 145, panel.top + 244)
-    title_y = panel.top + 154
-    max_radius = 70
-    nucleus_radius = 15
+    if compact:
+        center = (panel.centerx, panel.top + panel.height - 110)
+        title_y = panel.top + panel.height - 190
+        max_radius = 40
+        nucleus_radius = 10
+    else:
+        center = (panel.right - 145, panel.top + 244)
+        title_y = panel.top + 154
+        max_radius = 70
+        nucleus_radius = 15
     radius_step = (
         (max_radius - nucleus_radius) / max(1, len(shell_counts))
     )
@@ -2651,6 +2696,7 @@ def draw_element_info(surface, element, fonts, source_rect, progress, tick_ms=0)
     """Анимира картата с информация от клетката на избрания елемент."""
     number, symbol, name, category, mass, description = element
     target_panel = make_info_panel_rect(surface)
+    compact_panel = target_panel.width < 500
     panel_surface = pygame.Surface(target_panel.size, pygame.SRCALPHA)
     panel = pygame.Rect(0, 0, *target_panel.size)
     close_button = make_close_button_rect(panel)
@@ -2664,17 +2710,23 @@ def draw_element_info(surface, element, fonts, source_rect, progress, tick_ms=0)
         mass,
         description,
         fonts,
-        max_width=min(300, panel.width - 260),
+        max_width=(
+            panel.width - 56
+            if compact_panel
+            else min(300, panel.width - 260)
+        ),
     )
-    draw_electron_diagram(
-        panel_surface,
-        panel,
-        number,
-        symbol,
-        category,
-        fonts,
-        tick_ms,
-    )
+    if not compact_panel or panel.height >= 500:
+        draw_electron_diagram(
+            panel_surface,
+            panel,
+            number,
+            symbol,
+            category,
+            fonts,
+            tick_ms,
+            compact=compact_panel,
+        )
 
     progress = max(0.0, min(1.0, progress))
     eased = progress * progress * (3 - 2 * progress)
@@ -3155,7 +3207,7 @@ async def main():
     """Стартира приложението и управлява главния цикъл."""
     pygame.init()
     pygame.display.set_caption("Периодична таблица")
-    display_size = (WEB_WIDTH, WEB_HEIGHT) if IS_WEB else (WIDTH, HEIGHT)
+    display_size = get_web_display_size() if IS_WEB else (WIDTH, HEIGHT)
     display_flags = 0 if IS_WEB else pygame.RESIZABLE
     screen = pygame.display.set_mode(display_size, display_flags)
     clock = pygame.time.Clock()
@@ -3166,9 +3218,20 @@ async def main():
     layout = None
     cached_rects_key = None
     element_rects = {}
+    next_web_resize_check = 0
 
     try:
         while running:
+            if IS_WEB:
+                now_ms = pygame.time.get_ticks()
+                if now_ms >= next_web_resize_check:
+                    resized_display = get_web_display_size()
+                    if resized_display != screen.get_size():
+                        screen = pygame.display.set_mode(
+                            resized_display, display_flags
+                        )
+                    next_web_resize_check = now_ms + 250
+
             width, height = screen.get_size()
             layout_key = (width, height)
             if layout_key != cached_layout_key:
