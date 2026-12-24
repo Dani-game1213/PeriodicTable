@@ -16,6 +16,7 @@ WEB_WIDTH, WEB_HEIGHT = 1280, 720
 # complete table instead of opening the desktop-sized layout and cropping it.
 IS_WEB = sys.platform in ("emscripten", "wasi")
 FPS = 60
+INFO_PANEL_ANIMATION_MS = 420
 BACKGROUND = (9, 14, 26)
 SURFACE = (17, 26, 43)
 SURFACE_ALT = (23, 35, 55)
@@ -2605,7 +2606,10 @@ class AppState:
         self.font_cell_size = None
         self.selected_element_number = None
         self.selected_element_rect = None
-        self.panel_opened_at = 0
+        self.panel_animation_started_at = 0
+        self.panel_animation_duration = INFO_PANEL_ANIMATION_MS
+        self.panel_animation_from = 0.0
+        self.panel_animation_to = 0.0
         self.dropdown_open = False
         self.selected_category = None
         self.combine_mode = False
@@ -2624,10 +2628,41 @@ def update_fonts_for_layout(state, layout):
     return state.fonts
 
 
-def clear_element_info(state):
-    """Close the selected-element information panel."""
-    state.selected_element_number = None
-    state.selected_element_rect = None
+def get_info_panel_progress(state, now_ms):
+    """Return the progress of the current information-panel transition."""
+    elapsed = max(0, now_ms - state.panel_animation_started_at)
+    progress = min(1.0, elapsed / state.panel_animation_duration)
+    return state.panel_animation_from + (
+        state.panel_animation_to - state.panel_animation_from
+    ) * progress
+
+
+def show_element_info(state, number, source_rect, now_ms=None):
+    """Open the information panel from the selected element's cell."""
+    if now_ms is None:
+        now_ms = pygame.time.get_ticks()
+    state.selected_element_number = number
+    state.selected_element_rect = source_rect.copy()
+    state.panel_animation_started_at = now_ms
+    state.panel_animation_duration = INFO_PANEL_ANIMATION_MS
+    state.panel_animation_from = 0.0
+    state.panel_animation_to = 1.0
+
+
+def clear_element_info(state, now_ms=None):
+    """Animate the information panel back into its source cell."""
+    if state.selected_element_number is None or state.panel_animation_to == 0.0:
+        return
+    if now_ms is None:
+        now_ms = pygame.time.get_ticks()
+    current_progress = get_info_panel_progress(state, now_ms)
+    state.panel_animation_from = current_progress
+    state.panel_animation_to = 0.0
+    state.panel_animation_started_at = now_ms
+    state.panel_animation_duration = max(
+        1,
+        round(INFO_PANEL_ANIMATION_MS * current_progress),
+    )
 
 
 def apply_dropdown_selection(state, option):
@@ -2729,9 +2764,7 @@ def select_first_search_result(state, element_rects):
     if selected_rect is None:
         return
 
-    state.selected_element_number = selected_number
-    state.selected_element_rect = selected_rect.copy()
-    state.panel_opened_at = pygame.time.get_ticks()
+    show_element_info(state, selected_number, selected_rect)
     state.search_active = False
     if hasattr(pygame.key, "stop_text_input"):
         pygame.key.stop_text_input()
@@ -2831,10 +2864,12 @@ def handle_mouse_click(state, screen, dropdown_button, element_rects, layout, ev
 
     if state.selected_element_number is None:
         clicked_number = find_element_at_position(element_rects, event.pos)
-        state.selected_element_number = clicked_number
         if clicked_number is not None:
-            state.selected_element_rect = element_rects[clicked_number].copy()
-            state.panel_opened_at = pygame.time.get_ticks()
+            show_element_info(
+                state,
+                clicked_number,
+                element_rects[clicked_number],
+            )
         return
 
     handle_info_panel_click(state, screen, event.pos)
@@ -2980,18 +3015,19 @@ def draw_scene(
     )
 
     if state.selected_element_number is not None:
-        animation_progress = min(
-            1.0,
-            (now_ms - state.panel_opened_at) / 420.0,
-        )
-        draw_element_info(
-            screen,
-            ELEMENTS[state.selected_element_number - 1],
-            state.fonts,
-            state.selected_element_rect,
-            animation_progress,
-            now_ms,
-        )
+        animation_progress = get_info_panel_progress(state, now_ms)
+        if animation_progress > 0 and state.selected_element_rect is not None:
+            draw_element_info(
+                screen,
+                ELEMENTS[state.selected_element_number - 1],
+                state.fonts,
+                state.selected_element_rect,
+                animation_progress,
+                now_ms,
+            )
+        elif state.panel_animation_to == 0.0:
+            state.selected_element_number = None
+            state.selected_element_rect = None
 
 
 async def main():
