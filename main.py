@@ -16,7 +16,7 @@ WEB_WIDTH, WEB_HEIGHT = 1280, 720
 # complete table instead of opening the desktop-sized layout and cropping it.
 IS_WEB = sys.platform in ("emscripten", "wasi")
 FPS = 60
-INFO_PANEL_ANIMATION_MS = 420
+INFO_PANEL_ANIMATION_MS = 130
 BACKGROUND = (9, 14, 26)
 SURFACE = (17, 26, 43)
 SURFACE_ALT = (23, 35, 55)
@@ -60,14 +60,11 @@ def cartesian_product(option_groups):
 
 
 def pulse_wave(value, period):
-    """Връща плавно повтаряща се триъгълна вълна между 0 и 1."""
+    """Връща плавна синусоидална вълна между 0 и 1."""
     if period <= 0:
         return 0.0
     position = value % period
-    half_period = period / 2
-    if position <= half_period:
-        return position / half_period
-    return (period - position) / half_period
+    return 0.5 - 0.5 * math.cos(math.tau * position / period)
 
 # ============================================================================
 # Категории и цветове
@@ -601,9 +598,9 @@ def element_period_and_group(number):
                 return period, group
 
     if 57 <= number <= 71:
-        return 8, number - 55
+        return 6, number - 54
     if 89 <= number <= 103:
-        return 9, number - 87
+        return 7, number - 86
     return None, None
 
 
@@ -1473,6 +1470,8 @@ def draw_background(surface, tick_ms):
     """Draw a subtle animated laboratory-style background."""
     width, height = surface.get_size()
     surface.fill(BACKGROUND)
+    grid_step = 80
+    grid_offset = round((tick_ms * 0.06) % grid_step)
     overlay = BACKGROUND_OVERLAY_CACHE.get((width, height))
     if overlay is None:
         BACKGROUND_OVERLAY_CACHE.clear()
@@ -1480,9 +1479,6 @@ def draw_background(surface, tick_ms):
         BACKGROUND_OVERLAY_CACHE[(width, height)] = overlay
     else:
         overlay.fill((0, 0, 0, 0))
-    grid_step = 80
-    grid_offset = int((tick_ms * 0.012) % grid_step)
-
     for x in range(-height, width + height, grid_step):
         pygame.draw.line(
             overlay,
@@ -1548,6 +1544,7 @@ def draw_glow_rect(surface, rect, color, border_radius=10, strength=1.0):
         surface.blit(glow, (rect.left - spread, rect.top - spread))
 
 
+@lru_cache(maxsize=1024)
 def get_element_name_layout(name, base_font, max_width):
     """Find a native-size font and lines that display the complete element name."""
     name_font = base_font
@@ -1594,6 +1591,96 @@ def get_element_name_layout(name, base_font, max_width):
     return name_font, tuple(lines)
 
 
+@lru_cache(maxsize=512)
+def get_static_element_surface(
+    number,
+    width,
+    height,
+    number_font,
+    radioactive_font,
+    symbol_font,
+    name_font,
+):
+    """Render an unchanged element tile once per layout and reuse it."""
+    _, symbol, name, category = ELEMENTS[number - 1][:4]
+    accent = CATEGORY_COLORS[category]
+    tile = pygame.Rect(0, 0, width, height)
+    tile_color = mix_color(SURFACE_ALT, accent, 0.16)
+    image = pygame.Surface(tile.size, pygame.SRCALPHA)
+    pygame.draw.rect(image, tile_color, tile, border_radius=7)
+    pygame.draw.line(
+        image,
+        mix_color(tile_color, (255, 255, 255), 0.12),
+        (tile.left + 7, tile.top + 2),
+        (tile.right - 7, tile.top + 2),
+        1,
+    )
+    pygame.draw.rect(image, BORDER, tile, width=1, border_radius=7)
+    pygame.draw.rect(
+        image,
+        accent,
+        pygame.Rect(tile.left + 5, tile.top + 4, max(3, tile.width - 10), 3),
+        border_radius=2,
+    )
+
+    number_top = tile.top + 7
+    draw_text(
+        image,
+        number_font,
+        str(number),
+        MUTED,
+        (tile.centerx, number_top),
+        "midtop",
+    )
+    if number in RADIOACTIVE_ELEMENTS:
+        radioactive_top = number_top + (
+            number_font.get_height() - radioactive_font.get_height()
+        ) // 2
+        draw_text(
+            image,
+            radioactive_font,
+            "☢",
+            accent,
+            (tile.right - 3, radioactive_top),
+            "topright",
+        )
+    draw_text(
+        image,
+        symbol_font,
+        symbol,
+        TEXT,
+        (tile.centerx, tile.centery - 1),
+        "center",
+    )
+    fitted_name_font, name_lines = get_element_name_layout(
+        name,
+        name_font,
+        tile.width - 6,
+    )
+    if len(name_lines) == 1:
+        draw_text(
+            image,
+            fitted_name_font,
+            name_lines[0],
+            TEXT,
+            (tile.centerx, tile.bottom - 7),
+            "midbottom",
+        )
+    else:
+        line_height = fitted_name_font.get_linesize()
+        first_line_y = tile.bottom - 2 - line_height * len(name_lines)
+        for line_index, line in enumerate(name_lines):
+            draw_text(
+                image,
+                fitted_name_font,
+                line,
+                TEXT,
+                (tile.centerx, first_line_y + line_index * line_height),
+                "midtop",
+            )
+    return image
+
+
 def draw_element(
     surface,
     element,
@@ -1607,7 +1694,6 @@ def draw_element(
     number, symbol, name, category = element[:4]
     accent = CATEGORY_COLORS[category]
     tile = pygame.Rect(rect)
-    pulse = pulse_wave(tick_ms, 900)
     scan_position = (tick_ms % 12000) / 12000 * len(ELEMENTS)
     scan_distance = abs(number - 1 - scan_position)
     scan_distance = min(scan_distance, len(ELEMENTS) - scan_distance)
@@ -1616,6 +1702,20 @@ def draw_element(
         if scan_distance < 6
         else 0.0
     )
+    if not hovered and scan_intensity == 0:
+        image = get_static_element_surface(
+            number,
+            tile.width,
+            tile.height,
+            fonts["number"],
+            fonts["radioactive"],
+            fonts["symbol"],
+            fonts["name"],
+        )
+        surface.blit(image, tile.topleft)
+        return
+
+    pulse = pulse_wave(tick_ms, 900)
     tile_color = mix_color(
         SURFACE_ALT,
         accent,
@@ -2317,7 +2417,15 @@ def draw_search_bar(surface, width, fonts, state, now_ms):
         )
 
     if state.search_query:
-        result_count = len(find_matching_element_numbers(state.search_query))
+        matching_numbers = find_matching_element_numbers(state.search_query)
+        result_count = sum(
+            1
+            for number in matching_numbers
+            if (
+                state.selected_category is None
+                or ELEMENTS[number - 1][3] == state.selected_category
+            )
+        )
         draw_text(
             surface,
             fonts["stat_label"],
@@ -2569,7 +2677,7 @@ def draw_element_info(surface, element, fonts, source_rect, progress, tick_ms=0)
     )
 
     progress = max(0.0, min(1.0, progress))
-    eased = 1 - (1 - progress) ** 3
+    eased = progress * progress * (3 - 2 * progress)
     alpha = round(115 * eased)
     overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
     overlay.fill((3, 7, 16, alpha))
@@ -2756,10 +2864,12 @@ def clear_search(state):
 def select_first_search_result(state, element_rects):
     """Отваря информационния панел за първия резултат от търсенето."""
     matching_numbers = find_matching_element_numbers(state.search_query)
-    if not matching_numbers:
+    selected_number = next(
+        (number for number in matching_numbers if number in element_rects),
+        None,
+    )
+    if selected_number is None:
         return
-
-    selected_number = matching_numbers[0]
     selected_rect = element_rects.get(selected_number)
     if selected_rect is None:
         return
@@ -2800,6 +2910,12 @@ def handle_search_keydown(state, element_rects, event):
         select_first_search_result(state, element_rects)
         return True
     if event.key == pygame.K_ESCAPE:
+        if (
+            state.selected_element_number is not None
+            and state.panel_animation_to != 0.0
+        ):
+            clear_element_info(state)
+            return True
         clear_search(state)
         return True
     return False
@@ -2891,10 +3007,15 @@ def handle_event(state, screen, dropdown_button, element_rects, layout, event):
         return screen, True
 
     if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+        if (
+            state.selected_element_number is not None
+            and state.panel_animation_to != 0.0
+        ):
+            clear_element_info(state)
+            return screen, True
         if state.search_query:
             clear_search(state)
             return screen, True
-        clear_element_info(state)
         if state.combine_mode:
             state.selected_elements.clear()
         return screen, True
