@@ -616,6 +616,27 @@ def element_period_and_group(number):
     return None, None
 
 
+def element_period_and_block(number):
+    """Return an element's period and electron-configuration block."""
+    if 57 <= number <= 71:
+        return 6, "лантаноид", "f-блок"
+    if 89 <= number <= 103:
+        return 7, "актиноид", "f-блок"
+
+    for period, row in enumerate(PERIOD_ROWS, start=1):
+        for group, symbol in enumerate(row, start=1):
+            if symbol and BY_SYMBOL[symbol][0] == number:
+                if number == 2 or group <= 2:
+                    block = "s-блок"
+                elif group <= 12:
+                    block = "d-блок"
+                else:
+                    block = "p-блок"
+                return period, group, block
+
+    return None, "—", "—"
+
+
 def element_search_text(element):
     """Събира всички полета, по които потребителят може да търси."""
     number, symbol, name, category, _, description = element
@@ -2472,7 +2493,7 @@ def make_info_panel_rect(surface):
             )
 
     panel_width = min(560, surface.get_width() - 48)
-    panel_height = min(390, surface.get_height() - 48)
+    panel_height = min(440, surface.get_height() - 48)
     return pygame.Rect(
         (surface.get_width() - panel_width) // 2,
         (surface.get_height() - panel_height) // 2,
@@ -2503,6 +2524,7 @@ def draw_info_panel_frame(surface, panel, close_button, fonts):
 
 def draw_element_identity(surface, panel, number, symbol, name, fonts):
     """Показва символа, българското и латинското име и атомния номер."""
+    title = fit_text_to_width(fonts["info_title"], name, panel.width - 170)
     draw_text(
         surface,
         fonts["info_symbol"],
@@ -2514,7 +2536,7 @@ def draw_element_identity(surface, panel, number, symbol, name, fonts):
     draw_text(
         surface,
         fonts["info_title"],
-        name,
+        title,
         TEXT,
         (panel.left + 112, panel.top + 24),
         "topleft",
@@ -2537,9 +2559,9 @@ def draw_element_identity(surface, panel, number, symbol, name, fonts):
     )
 
 
-def draw_element_category(surface, panel, category, fonts):
+def draw_element_category(surface, panel, category, fonts, top_offset, max_width):
     """Показва цветната отметка и името на категорията на елемента."""
-    category_y = panel.top + 140
+    category_y = panel.top + top_offset
     category_swatch = pygame.Rect(panel.left + 28, category_y + 4, 16, 16)
     color = CATEGORY_COLORS[category]
     pygame.draw.rect(surface, color, category_swatch)
@@ -2549,14 +2571,26 @@ def draw_element_category(surface, panel, category, fonts):
         category_swatch,
         width=1,
     )
-    draw_text(
-        surface,
+    label_x = category_swatch.right + 9
+    text_width = max_width - (label_x - panel.left)
+    lines = wrap_text(
         fonts["info_body"],
         f"Категория: {CATEGORY_LABELS_BG[category]}",
-        TEXT,
-        (category_swatch.right + 9, category_y),
-        "topleft",
+        text_width,
     )
+    for line_index, line in enumerate(lines):
+        draw_text(
+            surface,
+            fonts["info_body"],
+            line,
+            TEXT,
+            (
+                label_x,
+                category_y + line_index * fonts["info_body"].get_linesize(),
+            ),
+            "topleft",
+        )
+    return len(lines)
 
 
 ELECTRON_SHELL_FILL_ORDER = (
@@ -2657,9 +2691,17 @@ def draw_electron_diagram(
     )
 
 
-def draw_element_properties(surface, panel, mass, description, fonts, max_width=None):
+def draw_element_properties(
+    surface,
+    panel,
+    mass,
+    description,
+    fonts,
+    top_offset,
+    max_width=None,
+):
     """Показва физичните свойства и атомната маса на елемента."""
-    properties_y = panel.top + 188
+    properties_y = panel.top + top_offset
     draw_text(
         surface,
         fonts["info_label"],
@@ -2697,26 +2739,67 @@ def draw_element_info(surface, element, fonts, source_rect, progress, tick_ms=0)
     number, symbol, name, category, mass, description = element
     target_panel = make_info_panel_rect(surface)
     compact_panel = target_panel.width < 500
+    short_panel = target_panel.height < 430
     panel_surface = pygame.Surface(target_panel.size, pygame.SRCALPHA)
     panel = pygame.Rect(0, 0, *target_panel.size)
     close_button = make_close_button_rect(panel)
 
     draw_info_panel_frame(panel_surface, panel, close_button, fonts)
     draw_element_identity(panel_surface, panel, number, symbol, name, fonts)
-    draw_element_category(panel_surface, panel, category, fonts)
+    period, group, block = element_period_and_block(number)
+    fact_font = fonts["info_body"]
+    shell_counts = get_electron_shells(number)
+    shell_summary = " · ".join(str(count) for count in shell_counts)
+    detail_width = (
+        panel.width - 56
+        if compact_panel or short_panel
+        else min(300, panel.width - 260)
+    )
+    detail_y = 118 if short_panel else 132
+    detail_rows = (
+        f"Период: {period} · Група: {group} · {block}",
+        f"Протони: {number} · Електрони: {number}",
+        "Електрони по слоеве (модел):",
+        shell_summary,
+    )
+    for row in detail_rows:
+        lines = wrap_text(fact_font, row, detail_width)
+        for line in lines:
+            draw_text(
+                panel_surface,
+                fact_font,
+                line,
+                MUTED,
+                (panel.left + 28, panel.top + detail_y),
+                "topleft",
+            )
+            detail_y += fact_font.get_linesize()
+        detail_y += 3
+
+    category_y = detail_y + 2
+    category_line_count = draw_element_category(
+        panel_surface,
+        panel,
+        category,
+        fonts,
+        category_y,
+        detail_width,
+    )
+    properties_y = (
+        category_y
+        + category_line_count * fact_font.get_linesize()
+        + 8
+    )
     draw_element_properties(
         panel_surface,
         panel,
         mass,
         description,
         fonts,
-        max_width=(
-            panel.width - 56
-            if compact_panel
-            else min(300, panel.width - 260)
-        ),
+        properties_y,
+        max_width=detail_width,
     )
-    if not compact_panel or panel.height >= 500:
+    if not short_panel and (not compact_panel or panel.height >= 500):
         draw_electron_diagram(
             panel_surface,
             panel,
